@@ -41,6 +41,7 @@ from .analysis import (
     is_supported_image,
     load_image,
     remove_background_batch,
+    fit_image_batch,
 )
 
 
@@ -440,6 +441,16 @@ class IconAuditWindow(QMainWindow):
         self.crop_padding_spin.setValue(0)
         settings_form.addRow('Crop padding', self.crop_padding_spin)
 
+        self.output_width_spin = QSpinBox()
+        self.output_width_spin.setRange(1, 4096)
+        self.output_width_spin.setValue(256)
+        settings_form.addRow('Output width', self.output_width_spin)
+
+        self.output_height_spin = QSpinBox()
+        self.output_height_spin.setRange(1, 4096)
+        self.output_height_spin.setValue(256)
+        settings_form.addRow('Output height', self.output_height_spin)
+
         self.split_padding_spin = QSpinBox()
         self.split_padding_spin.setRange(0, 64)
         self.split_padding_spin.setValue(0)
@@ -473,6 +484,8 @@ class IconAuditWindow(QMainWindow):
         metric_row = QHBoxLayout()
         self.crop_bottom_button = QPushButton('Crop Selected')
         self.crop_bottom_button.clicked.connect(self.crop_selected)
+        self.fit_canvas_button = QPushButton('Fit to Target Canvas')
+        self.fit_canvas_button.clicked.connect(self.fit_selected)
         self.remove_background_bottom_button = QPushButton('Remove Background')
         self.remove_background_bottom_button.clicked.connect(self.remove_background_selected)
         self.split_selected_button = QPushButton('Split Selected')
@@ -480,6 +493,7 @@ class IconAuditWindow(QMainWindow):
         self.export_csv_button = QPushButton('Export CSV')
         self.export_csv_button.clicked.connect(self.export_csv)
         metric_row.addWidget(self.crop_bottom_button)
+        metric_row.addWidget(self.fit_canvas_button)
         metric_row.addWidget(self.remove_background_bottom_button)
         metric_row.addWidget(self.split_selected_button)
         metric_row.addWidget(self.export_csv_button)
@@ -527,6 +541,9 @@ class IconAuditWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, 'Select output folder for fixed PNG files')
         if folder:
             self.output_folder_edit.setText(folder)
+
+    def _output_canvas_size(self) -> tuple[int, int]:
+        return (self.output_width_spin.value(), self.output_height_spin.value())
 
     def _add_paths(self, paths: Iterable[Path]) -> None:
         added = 0
@@ -590,12 +607,42 @@ class IconAuditWindow(QMainWindow):
 
         output_folder.mkdir(parents=True, exist_ok=True)
         crop_padding = self.crop_padding_spin.value()
+        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            exported = crop_subject_batch([entry.path for entry in entries], output_folder, padding=crop_padding)
+            exported = crop_subject_batch(
+                [entry.path for entry in entries],
+                output_folder,
+                padding=crop_padding,
+                target_canvas_size=target_canvas_size,
+            )
         finally:
             QApplication.restoreOverrideCursor()
         self._on_export_finished('Crop', len(exported), output_folder)
+
+    def fit_selected(self) -> None:
+        entries = self._selected_entries()
+        if not entries:
+            QMessageBox.information(self, 'IconAudit', 'Please select at least one file.')
+            return
+
+        output_folder_text = self.output_folder_edit.text().strip()
+        if output_folder_text:
+            output_folder = Path(output_folder_text)
+        else:
+            folder = QFileDialog.getExistingDirectory(self, 'Select output folder for fitted PNG files')
+            if not folder:
+                return
+            output_folder = Path(folder)
+
+        target_canvas_size = self._output_canvas_size()
+        output_folder.mkdir(parents=True, exist_ok=True)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            exported = fit_image_batch([entry.path for entry in entries], output_folder, target_canvas_size=target_canvas_size)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._on_export_finished('Fit to Target Canvas', len(exported), output_folder)
 
     def remove_background_selected(self) -> None:
         entries = self._selected_entries()
@@ -613,9 +660,14 @@ class IconAuditWindow(QMainWindow):
             output_folder = Path(folder)
 
         output_folder.mkdir(parents=True, exist_ok=True)
+        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            exported = remove_background_batch([entry.path for entry in entries], output_folder)
+            exported = remove_background_batch(
+                [entry.path for entry in entries],
+                output_folder,
+                target_canvas_size=target_canvas_size,
+            )
         finally:
             QApplication.restoreOverrideCursor()
         self._on_export_finished('Remove Background', len(exported), output_folder)
@@ -638,9 +690,17 @@ class IconAuditWindow(QMainWindow):
         padding = self.split_padding_spin.value()
         bridge_radius = self.split_bridge_spin.value()
         min_area = self.split_min_area_spin.value()
+        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            exported_count = self._split_selected_entries(entries, output_folder, min_area, padding, bridge_radius)
+            exported_count = self._split_selected_entries(
+                entries,
+                output_folder,
+                min_area,
+                padding,
+                bridge_radius,
+                target_canvas_size,
+            )
         finally:
             QApplication.restoreOverrideCursor()
         self._on_export_finished('Split', exported_count, output_folder)
@@ -720,6 +780,7 @@ class IconAuditWindow(QMainWindow):
         min_area: int,
         padding: int,
         bridge_radius: int,
+        target_canvas_size: tuple[int, int],
     ) -> int:
         exported_count = 0
         for entry in entries:
@@ -730,6 +791,7 @@ class IconAuditWindow(QMainWindow):
                 min_area=min_area,
                 padding=padding,
                 bridge_radius=bridge_radius,
+                target_canvas_size=target_canvas_size,
             )
             exported_count += len(exported)
         return exported_count

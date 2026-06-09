@@ -387,7 +387,32 @@ def auto_fix_batch(
     return saved_paths
 
 
-def remove_background_image(path: Path) -> Image.Image:
+def fit_image_to_canvas(image: Image.Image, target_width: int, target_height: int) -> Image.Image:
+    if target_width <= 0 or target_height <= 0:
+        return image.convert('RGBA')
+
+    source = image.convert('RGBA')
+    if source.width <= 0 or source.height <= 0:
+        raise RuntimeError('Invalid source image dimensions')
+
+    scale = min(target_width / source.width, target_height / source.height)
+    scale = max(scale, 0.0)
+    resized_width = max(1, int(round(source.width * scale)))
+    resized_height = max(1, int(round(source.height * scale)))
+
+    if resized_width == source.width and resized_height == source.height:
+        resized = source
+    else:
+        resized = source.resize((resized_width, resized_height), Image.Resampling.LANCZOS)
+
+    canvas = Image.new('RGBA', (target_width, target_height), (0, 0, 0, 0))
+    paste_left = (target_width - resized.width) // 2
+    paste_top = (target_height - resized.height) // 2
+    canvas.paste(resized, (paste_left, paste_top), resized)
+    return canvas
+
+
+def remove_background_image(path: Path, target_canvas_size: tuple[int, int] | None = None) -> Image.Image:
     image, _ = load_image(path)
     rgba, has_alpha_channel = image_to_rgba(image)
     mask = _compute_subject_mask(rgba, has_alpha_channel)
@@ -400,21 +425,32 @@ def remove_background_image(path: Path) -> Image.Image:
         result[:, :, 3] = np.where(mask, alpha, 0)
     else:
         result[:, :, 3] = np.where(mask, 255, 0)
-    return Image.fromarray(result, mode='RGBA')
+    cleaned = Image.fromarray(result, mode='RGBA')
+    if target_canvas_size is None:
+        return cleaned
+    return fit_image_to_canvas(cleaned, target_canvas_size[0], target_canvas_size[1])
 
 
-def remove_background_batch(paths: Iterable[Path], output_folder: Path) -> list[Path]:
+def remove_background_batch(
+    paths: Iterable[Path],
+    output_folder: Path,
+    target_canvas_size: tuple[int, int] | None = None,
+) -> list[Path]:
     output_folder.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
     for path in paths:
-        cleaned = remove_background_image(path)
+        cleaned = remove_background_image(path, target_canvas_size=target_canvas_size)
         output_path = output_folder / f'{path.stem}_bg_removed.png'
         cleaned.save(output_path, 'PNG')
         saved_paths.append(output_path)
     return saved_paths
 
 
-def crop_subject_image(path: Path, padding: int = 0) -> Image.Image:
+def crop_subject_image(
+    path: Path,
+    padding: int = 0,
+    target_canvas_size: tuple[int, int] | None = None,
+) -> Image.Image:
     cleaned = remove_background_image(path)
     rgba = np.asarray(cleaned)
     alpha = rgba[:, :, 3]
@@ -427,16 +463,50 @@ def crop_subject_image(path: Path, padding: int = 0) -> Image.Image:
     right = min(cleaned.width - 1, int(xs.max()) + padding)
     top = max(0, int(ys.min()) - padding)
     bottom = min(cleaned.height - 1, int(ys.max()) + padding)
-    return cleaned.crop((left, top, right + 1, bottom + 1))
+    cropped = cleaned.crop((left, top, right + 1, bottom + 1))
+    if target_canvas_size is None:
+        return cropped
+    return fit_image_to_canvas(cropped, target_canvas_size[0], target_canvas_size[1])
 
 
-def crop_subject_batch(paths: Iterable[Path], output_folder: Path, padding: int = 0) -> list[Path]:
+def crop_subject_batch(
+    paths: Iterable[Path],
+    output_folder: Path,
+    padding: int = 0,
+    target_canvas_size: tuple[int, int] | None = None,
+) -> list[Path]:
     output_folder.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
     for path in paths:
-        cropped = crop_subject_image(path, padding=padding)
+        cropped = crop_subject_image(path, padding=padding, target_canvas_size=target_canvas_size)
         output_path = output_folder / f'{path.stem}_crop.png'
         cropped.save(output_path, 'PNG')
+        saved_paths.append(output_path)
+    return saved_paths
+
+
+def fit_image_batch(
+    paths: Iterable[Path],
+    output_folder: Path,
+    target_canvas_size: tuple[int, int],
+) -> list[Path]:
+    """Batch fit images to a target canvas size by preserving aspect ratio
+    and padding with transparency. This operates on the source image directly
+    (no crop/remove background) and saves PNGs into output_folder.
+    """
+    if target_canvas_size is None:
+        raise ValueError('target_canvas_size must be provided')
+
+    output_folder.mkdir(parents=True, exist_ok=True)
+    saved_paths: list[Path] = []
+    tw, th = target_canvas_size
+    for path in paths:
+        image, _ = load_image(path)
+        fitted = fit_image_to_canvas(image, tw, th)
+        output_path = output_folder / f'{path.stem}_fit.png'
+        if output_path.resolve() == path.resolve():
+            output_path = output_folder / f'{path.stem}_fit_out.png'
+        fitted.save(output_path, 'PNG')
         saved_paths.append(output_path)
     return saved_paths
 
@@ -489,13 +559,17 @@ def export_split_components(
     min_area: int = 32,
     padding: int = 0,
     bridge_radius: int = 3,
+    target_canvas_size: tuple[int, int] | None = None,
 ) -> list[Path]:
     output_folder.mkdir(parents=True, exist_ok=True)
     parts = split_transparent_components(path, min_area=min_area, padding=padding, bridge_radius=bridge_radius)
     saved_paths: list[Path] = []
     for component in parts:
         output_path = output_folder / f'{path.stem}_{component.index:02d}.png'
-        component.image.save(output_path, 'PNG')
+        output_image = component.image
+        if target_canvas_size is not None:
+            output_image = fit_image_to_canvas(output_image, target_canvas_size[0], target_canvas_size[1])
+        output_image.save(output_path, 'PNG')
         saved_paths.append(output_path)
     return saved_paths
 

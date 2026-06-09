@@ -7,7 +7,16 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from iconaudit.analysis import analyze_batch, analyze_image, auto_fix_batch, auto_fix_image, export_split_components
+from iconaudit.analysis import (
+    analyze_batch,
+    analyze_image,
+    auto_fix_batch,
+    auto_fix_image,
+    crop_subject_image,
+    export_split_components,
+    fit_image_to_canvas,
+    remove_background_image,
+)
 
 
 class IconAuditRegressionTests(unittest.TestCase):
@@ -130,6 +139,34 @@ class IconAuditRegressionTests(unittest.TestCase):
             self.assertEqual(int(fixed_array[0, 0, 3]), 0)
             self.assertGreater(int((fixed_array[:, :, 3] > 0).sum()), 2000)
 
+    def test_fit_image_to_canvas_preserves_aspect_ratio(self) -> None:
+        source = Image.new('RGBA', (120, 170), (17, 24, 39, 255))
+        fitted = fit_image_to_canvas(source, 320, 256)
+        fitted_array = np.array(fitted)
+        alpha = fitted_array[:, :, 3]
+        ys, xs = np.nonzero(alpha)
+        content_width = int(xs.max() - xs.min() + 1)
+        content_height = int(ys.max() - ys.min() + 1)
+
+        self.assertEqual(fitted.size, (320, 256))
+        self.assertEqual(content_height, 256)
+        self.assertGreater(content_width, 120)
+        self.assertAlmostEqual(content_width / content_height, 120 / 170, delta=0.02)
+
+    def test_target_canvas_applies_to_crop_and_background_exports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'source.png'
+            image = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
+            ImageDraw.Draw(image).rectangle((24, 36, 100, 112), fill=(17, 24, 39, 255))
+            image.save(source)
+
+            cropped = crop_subject_image(source, padding=0, target_canvas_size=(256, 256))
+            self.assertEqual(cropped.size, (256, 256))
+
+            removed = remove_background_image(source, target_canvas_size=(300, 180))
+            self.assertEqual(removed.size, (300, 180))
+
     def test_split_sheet_export(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -155,9 +192,11 @@ class IconAuditRegressionTests(unittest.TestCase):
             image.save(sheet)
 
             output_dir = tmp / 'split'
-            exported = export_split_components(sheet, output_dir, min_area=50, padding=2)
+            exported = export_split_components(sheet, output_dir, min_area=50, padding=2, target_canvas_size=(256, 256))
             self.assertEqual(len(exported), 12)
             self.assertTrue(all(path.exists() for path in exported))
+            with Image.open(exported[0]) as exported_image:
+                self.assertEqual(exported_image.size, (256, 256))
 
     def test_split_bridge_merges_small_internal_gaps(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

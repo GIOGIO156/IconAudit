@@ -16,6 +16,7 @@ IconAudit 是一个完全本地运行的 Windows 桌面工具，用于批量审�
 - 裁剪导出（Crop Selected）：按主体边界裁剪并导出单图
 - 去背景导出（Remove Background Selected）：将背景转透明并导出 PNG
 - 图像拆分：支持把一张透明画布中的多个动作图标按连通域拆成单独 PNG
+- 输出画布尺寸：可设置目标宽高，导出结果会等比例缩放并居中补透明背景，不会拉伸变形
 - 导出：支持 CSV 检测报告与修正后的 PNG 批量导出
 
 ### 三种导出功能
@@ -23,6 +24,9 @@ IconAudit 是一个完全本地运行的 Windows 桌面工具，用于批量审�
 - `Crop Selected`：用于去除多余留白，只保留主体区域，可设置 `Crop padding`。
 - `Remove Background Selected`：用于把非透明背景图转成透明背景图，保持画布尺寸不变。
 - `Split Selected`：用于把图集按连通域拆成多个动作图标文件。
+- `Output width` / `Output height`：用于指定导出的最终画布大小，例如 256 x 256；程序会保持比例并补透明背景。
+
+- 新增按钮 `Fit to Target Canvas`：单独将选中的原始图像等比缩放并居中填充到目标画布，适合仅需改变画布尺寸而不裁剪或去背景的场景。
 
 ### 界面说明
 
