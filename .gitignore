@@ -1,0 +1,20 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+.venv/
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Test/temp outputs
+tmp_autofix_test/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
