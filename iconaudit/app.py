@@ -8,7 +8,7 @@ from typing import Iterable
 from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -326,6 +326,10 @@ class IconAuditWindow(QMainWindow):
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
 
+        toolbar_spacer = QWidget()
+        toolbar_spacer.setFixedWidth(10)
+        toolbar.addWidget(toolbar_spacer)
+
         add_files_action = QAction('Add Files', self)
         add_files_action.triggered.connect(self.add_files)
         toolbar.addAction(add_files_action)
@@ -334,11 +338,6 @@ class IconAuditWindow(QMainWindow):
         add_folder_action.triggered.connect(self.add_folder)
         toolbar.addAction(add_folder_action)
 
-        select_all_action = QAction('Select All', self)
-        select_all_action.setShortcut(QKeySequence.StandardKey.SelectAll)
-        select_all_action.triggered.connect(self.select_all_files)
-        toolbar.addAction(select_all_action)
-
         analyze_selected_action = QAction('Analyze Selected', self)
         analyze_selected_action.triggered.connect(self.analyze_selected)
         toolbar.addAction(analyze_selected_action)
@@ -346,18 +345,6 @@ class IconAuditWindow(QMainWindow):
         analyze_all_action = QAction('Analyze All', self)
         analyze_all_action.triggered.connect(self.analyze_all)
         toolbar.addAction(analyze_all_action)
-
-        crop_selected_action = QAction('Crop Selected', self)
-        crop_selected_action.triggered.connect(self.crop_selected)
-        toolbar.addAction(crop_selected_action)
-
-        remove_background_action = QAction('Remove Background Selected', self)
-        remove_background_action.triggered.connect(self.remove_background_selected)
-        toolbar.addAction(remove_background_action)
-
-        split_selected_action = QAction('Split Selected', self)
-        split_selected_action.triggered.connect(self.split_selected)
-        toolbar.addAction(split_selected_action)
 
         export_csv_action = QAction('Export CSV', self)
         export_csv_action.triggered.connect(self.export_csv)
@@ -399,24 +386,6 @@ class IconAuditWindow(QMainWindow):
         button_row_1.addWidget(self.remove_button)
         left_layout.addLayout(button_row_1)
 
-        button_row_2 = QHBoxLayout()
-        self.analyze_selected_button = QPushButton('Analyze Selected')
-        self.analyze_selected_button.clicked.connect(self.analyze_selected)
-        self.crop_selected_button = QPushButton('Crop Selected')
-        self.crop_selected_button.clicked.connect(self.crop_selected)
-        button_row_2.addWidget(self.analyze_selected_button)
-        button_row_2.addWidget(self.crop_selected_button)
-        left_layout.addLayout(button_row_2)
-
-        button_row_3 = QHBoxLayout()
-        self.remove_background_button = QPushButton('Remove Background')
-        self.remove_background_button.clicked.connect(self.remove_background_selected)
-        self.split_selected_button_left = QPushButton('Split Selected')
-        self.split_selected_button_left.clicked.connect(self.split_selected)
-        button_row_3.addWidget(self.remove_background_button)
-        button_row_3.addWidget(self.split_selected_button_left)
-        left_layout.addLayout(button_row_3)
-
         center_panel = QWidget()
         center_layout = QVBoxLayout(center_panel)
         center_layout.setContentsMargins(0, 0, 0, 0)
@@ -444,12 +413,12 @@ class IconAuditWindow(QMainWindow):
         self.output_width_spin = QSpinBox()
         self.output_width_spin.setRange(1, 4096)
         self.output_width_spin.setValue(256)
-        settings_form.addRow('Output width', self.output_width_spin)
+        settings_form.addRow('Fit output width', self.output_width_spin)
 
         self.output_height_spin = QSpinBox()
         self.output_height_spin.setRange(1, 4096)
         self.output_height_spin.setValue(256)
-        settings_form.addRow('Output height', self.output_height_spin)
+        settings_form.addRow('Fit output height', self.output_height_spin)
 
         self.split_padding_spin = QSpinBox()
         self.split_padding_spin.setRange(0, 64)
@@ -467,7 +436,7 @@ class IconAuditWindow(QMainWindow):
         settings_form.addRow('Split min area', self.split_min_area_spin)
 
         self.output_folder_edit = QLineEdit()
-        self.output_folder_edit.setPlaceholderText('Optional output folder')
+        self.output_folder_edit.setPlaceholderText('Optional export folder')
         self.output_folder_button = QPushButton('Browse')
         self.output_folder_button.clicked.connect(self.choose_output_folder)
         folder_row = QWidget()
@@ -482,7 +451,7 @@ class IconAuditWindow(QMainWindow):
         right_layout.addWidget(self.result_panel, 1)
 
         metric_row = QHBoxLayout()
-        self.crop_bottom_button = QPushButton('Crop Selected')
+        self.crop_bottom_button = QPushButton('Crop to Subject')
         self.crop_bottom_button.clicked.connect(self.crop_selected)
         self.fit_canvas_button = QPushButton('Fit to Target Canvas')
         self.fit_canvas_button.clicked.connect(self.fit_selected)
@@ -490,13 +459,11 @@ class IconAuditWindow(QMainWindow):
         self.remove_background_bottom_button.clicked.connect(self.remove_background_selected)
         self.split_selected_button = QPushButton('Split Selected')
         self.split_selected_button.clicked.connect(self.split_selected)
-        self.export_csv_button = QPushButton('Export CSV')
-        self.export_csv_button.clicked.connect(self.export_csv)
         metric_row.addWidget(self.crop_bottom_button)
         metric_row.addWidget(self.fit_canvas_button)
         metric_row.addWidget(self.remove_background_bottom_button)
         metric_row.addWidget(self.split_selected_button)
-        metric_row.addWidget(self.export_csv_button)
+        metric_row.setSpacing(14)
         right_layout.addLayout(metric_row)
 
         splitter.addWidget(left_panel)
@@ -538,7 +505,7 @@ class IconAuditWindow(QMainWindow):
         self._add_paths(paths)
 
     def choose_output_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, 'Select output folder for fixed PNG files')
+        folder = QFileDialog.getExistingDirectory(self, 'Select output folder for exported PNG files')
         if folder:
             self.output_folder_edit.setText(folder)
 
@@ -600,25 +567,23 @@ class IconAuditWindow(QMainWindow):
         if output_folder_text:
             output_folder = Path(output_folder_text)
         else:
-            folder = QFileDialog.getExistingDirectory(self, 'Select output folder for fixed PNG files')
+            folder = QFileDialog.getExistingDirectory(self, 'Select output folder for cropped PNG files')
             if not folder:
                 return
             output_folder = Path(folder)
 
         output_folder.mkdir(parents=True, exist_ok=True)
         crop_padding = self.crop_padding_spin.value()
-        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             exported = crop_subject_batch(
                 [entry.path for entry in entries],
                 output_folder,
                 padding=crop_padding,
-                target_canvas_size=target_canvas_size,
             )
         finally:
             QApplication.restoreOverrideCursor()
-        self._on_export_finished('Crop', len(exported), output_folder)
+        self._on_export_finished('Crop to Subject', len(exported), output_folder)
 
     def fit_selected(self) -> None:
         entries = self._selected_entries()
@@ -660,13 +625,11 @@ class IconAuditWindow(QMainWindow):
             output_folder = Path(folder)
 
         output_folder.mkdir(parents=True, exist_ok=True)
-        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             exported = remove_background_batch(
                 [entry.path for entry in entries],
                 output_folder,
-                target_canvas_size=target_canvas_size,
             )
         finally:
             QApplication.restoreOverrideCursor()
@@ -690,7 +653,6 @@ class IconAuditWindow(QMainWindow):
         padding = self.split_padding_spin.value()
         bridge_radius = self.split_bridge_spin.value()
         min_area = self.split_min_area_spin.value()
-        target_canvas_size = self._output_canvas_size()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             exported_count = self._split_selected_entries(
@@ -699,7 +661,6 @@ class IconAuditWindow(QMainWindow):
                 min_area,
                 padding,
                 bridge_radius,
-                target_canvas_size,
             )
         finally:
             QApplication.restoreOverrideCursor()
@@ -780,7 +741,6 @@ class IconAuditWindow(QMainWindow):
         min_area: int,
         padding: int,
         bridge_radius: int,
-        target_canvas_size: tuple[int, int],
     ) -> int:
         exported_count = 0
         for entry in entries:
@@ -791,7 +751,6 @@ class IconAuditWindow(QMainWindow):
                 min_area=min_area,
                 padding=padding,
                 bridge_radius=bridge_radius,
-                target_canvas_size=target_canvas_size,
             )
             exported_count += len(exported)
         return exported_count

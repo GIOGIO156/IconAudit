@@ -412,7 +412,7 @@ def fit_image_to_canvas(image: Image.Image, target_width: int, target_height: in
     return canvas
 
 
-def remove_background_image(path: Path, target_canvas_size: tuple[int, int] | None = None) -> Image.Image:
+def remove_background_image(path: Path) -> Image.Image:
     image, _ = load_image(path)
     rgba, has_alpha_channel = image_to_rgba(image)
     mask = _compute_subject_mask(rgba, has_alpha_channel)
@@ -425,21 +425,17 @@ def remove_background_image(path: Path, target_canvas_size: tuple[int, int] | No
         result[:, :, 3] = np.where(mask, alpha, 0)
     else:
         result[:, :, 3] = np.where(mask, 255, 0)
-    cleaned = Image.fromarray(result, mode='RGBA')
-    if target_canvas_size is None:
-        return cleaned
-    return fit_image_to_canvas(cleaned, target_canvas_size[0], target_canvas_size[1])
+    return Image.fromarray(result, mode='RGBA')
 
 
 def remove_background_batch(
     paths: Iterable[Path],
     output_folder: Path,
-    target_canvas_size: tuple[int, int] | None = None,
 ) -> list[Path]:
     output_folder.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
     for path in paths:
-        cleaned = remove_background_image(path, target_canvas_size=target_canvas_size)
+        cleaned = remove_background_image(path)
         output_path = output_folder / f'{path.stem}_bg_removed.png'
         cleaned.save(output_path, 'PNG')
         saved_paths.append(output_path)
@@ -449,36 +445,30 @@ def remove_background_batch(
 def crop_subject_image(
     path: Path,
     padding: int = 0,
-    target_canvas_size: tuple[int, int] | None = None,
 ) -> Image.Image:
-    cleaned = remove_background_image(path)
-    rgba = np.asarray(cleaned)
-    alpha = rgba[:, :, 3]
-    mask = alpha > 0
+    image, _ = load_image(path)
+    rgba, has_alpha_channel = image_to_rgba(image)
+    mask = _compute_subject_mask(rgba, has_alpha_channel)
     if not np.any(mask):
         raise RuntimeError('Cannot crop an image without visible subject pixels')
 
     ys, xs = np.nonzero(mask)
     left = max(0, int(xs.min()) - padding)
-    right = min(cleaned.width - 1, int(xs.max()) + padding)
+    right = min(image.width - 1, int(xs.max()) + padding)
     top = max(0, int(ys.min()) - padding)
-    bottom = min(cleaned.height - 1, int(ys.max()) + padding)
-    cropped = cleaned.crop((left, top, right + 1, bottom + 1))
-    if target_canvas_size is None:
-        return cropped
-    return fit_image_to_canvas(cropped, target_canvas_size[0], target_canvas_size[1])
+    bottom = min(image.height - 1, int(ys.max()) + padding)
+    return image.convert('RGBA').crop((left, top, right + 1, bottom + 1))
 
 
 def crop_subject_batch(
     paths: Iterable[Path],
     output_folder: Path,
     padding: int = 0,
-    target_canvas_size: tuple[int, int] | None = None,
 ) -> list[Path]:
     output_folder.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
     for path in paths:
-        cropped = crop_subject_image(path, padding=padding, target_canvas_size=target_canvas_size)
+        cropped = crop_subject_image(path, padding=padding)
         output_path = output_folder / f'{path.stem}_crop.png'
         cropped.save(output_path, 'PNG')
         saved_paths.append(output_path)
@@ -683,12 +673,28 @@ def _compute_subject_mask(rgba: np.ndarray, has_alpha_channel: bool) -> np.ndarr
     alpha = rgba[:, :, 3]
     alpha_mask = alpha > 0
 
+    ys, xs = np.nonzero(alpha_mask)
+    if len(ys) > 0:
+        top, bottom = ys.min(), ys.max() + 1
+        left, right = xs.min(), xs.max() + 1
+        sub_alpha = alpha[top:bottom, left:right]
+        if np.mean(sub_alpha > 0) > 0.90:
+            sub_rgb = rgba[top:bottom, left:right, :3]
+            inferred_sub_mask = _infer_subject_mask_from_border(sub_rgb)
+            foreground_ratio = float(np.count_nonzero(inferred_sub_mask)) / float(inferred_sub_mask.size)
+            if 0.02 <= foreground_ratio <= 0.98:
+                final_mask = np.zeros_like(alpha_mask)
+                final_mask[top:bottom, left:right] = inferred_sub_mask & (sub_alpha > 0)
+                return final_mask
+
     if has_alpha_channel and np.any(alpha < 255):
         return alpha_mask
 
     inferred_mask = _infer_subject_mask_from_border(rgba[:, :, :3])
     if np.any(inferred_mask):
-        return inferred_mask
+        foreground_ratio = float(np.count_nonzero(inferred_mask)) / float(inferred_mask.size)
+        if 0.02 <= foreground_ratio <= 0.98:
+            return inferred_mask
     return alpha_mask
 
 
@@ -710,21 +716,34 @@ def _infer_subject_mask_from_border(rgb: np.ndarray) -> np.ndarray:
         return np.zeros((height, width), dtype=bool)
 
     order = np.argsort(counts)[::-1]
-    top_colors = colors[order[: min(4, len(order))]].astype(np.int16)
-    flat_rgb = rgb.reshape(-1, 3).astype(np.int16)
+    
+    valid_colors = []
+    min_count = int(border.shape[0] * 0.10)
+    for idx in order[: min(4, len(order))]:
+        if counts[idx] >= min_count:
+            valid_colors.append(colors[idx])
+            
+    if not valid_colors:
+        valid_colors.append(colors[order[0]])
+        
+    top_colors = np.array(valid_colors, dtype=np.int32)
+    flat_rgb = rgb.reshape(-1, 3).astype(np.int32)
 
     diff = flat_rgb[:, None, :] - top_colors[None, :, :]
     dist2 = np.sum(diff * diff, axis=2)
     min_dist2 = np.min(dist2, axis=1)
-    background_mask = min_dist2 <= (20 * 20)
-    foreground_mask = ~background_mask.reshape(height, width)
+    
+    # Increase threshold to 40*40 to handle JPEG artifacts and subtle background gradients.
+    candidate_background = min_dist2 <= (40 * 40)
+    candidate_background = candidate_background.reshape(height, width)
 
+    foreground_mask = ~candidate_background
     if not np.any(foreground_mask):
         return foreground_mask
 
     components = _connected_components(foreground_mask)
     refined = np.zeros_like(foreground_mask)
-    min_component_area = max(64, (height * width) // 5000)
+    min_component_area = max(16, (height * width) // 10000)
     for component in components:
         if component.shape[0] < min_component_area:
             continue
@@ -798,10 +817,48 @@ def _bridge_mask(mask: np.ndarray, bridge_radius: int) -> np.ndarray:
     try:
         import cv2  # type: ignore
     except Exception:
-        return mask
+        return _bridge_mask_fallback(mask, bridge_radius)
 
     kernel_size = bridge_radius * 2 + 1
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
     mask_u8 = (mask.astype(np.uint8)) * 255
     closed = cv2.morphologyEx(mask_u8, cv2.MORPH_CLOSE, kernel)
     return closed > 0
+
+
+def _bridge_mask_fallback(mask: np.ndarray, bridge_radius: int) -> np.ndarray:
+    height, width = mask.shape
+    radius2 = bridge_radius * bridge_radius
+    offsets = [
+        (dy, dx)
+        for dy in range(-bridge_radius, bridge_radius + 1)
+        for dx in range(-bridge_radius, bridge_radius + 1)
+        if dy * dy + dx * dx <= radius2
+    ]
+
+    dilated = np.zeros_like(mask)
+    for dy, dx in offsets:
+        dilated |= _shift_mask(mask, dy, dx, fill=False)
+
+    closed = np.ones_like(mask)
+    for dy, dx in offsets:
+        closed &= _shift_mask(dilated, dy, dx, fill=True)
+    return closed
+
+
+def _shift_mask(mask: np.ndarray, dy: int, dx: int, *, fill: bool) -> np.ndarray:
+    height, width = mask.shape
+    shifted = np.full_like(mask, fill)
+
+    source_y0 = max(0, -dy)
+    source_y1 = min(height, height - dy)
+    source_x0 = max(0, -dx)
+    source_x1 = min(width, width - dx)
+    target_y0 = max(0, dy)
+    target_y1 = min(height, height + dy)
+    target_x0 = max(0, dx)
+    target_x1 = min(width, width + dx)
+
+    if source_y0 < source_y1 and source_x0 < source_x1:
+        shifted[target_y0:target_y1, target_x0:target_x1] = mask[source_y0:source_y1, source_x0:source_x1]
+    return shifted

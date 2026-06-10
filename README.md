@@ -1,117 +1,167 @@
 # IconAudit
 
-## 中文说明
+IconAudit is a local Windows desktop tool for reviewing PNG and SVG icon assets against a consistent visual standard.
 
-IconAudit 是一个完全本地运行的 Windows 桌面工具，用于批量审核 PNG / SVG 图标资源是否符合统一设计规范。
+It focuses on two jobs:
 
-### 核心能力
+- audit an icon's framing, centering, transparency, and size
+- export targeted fixes without mixing different operations together
 
-- 透明背景检测：检查 Alpha 通道、边缘透明性、透明像素占比
-- 主体边界提取：自动计算 Bounding Box
-- 几何居中检测：计算主体边界中心与画布中心的偏移
-- 视觉重心检测：计算非透明像素的重心偏移，优先级高于几何居中
-- 尺寸检测：检查主体占比是否过大或过小
-- 图标库一致性：支持批量分析文件夹，计算均值、标准差和异常值
-- 自动修正建议：针对视觉偏移和尺寸异常给出具体建议
-- 裁剪导出（Crop Selected）：按主体边界裁剪并导出单图
-- 去背景导出（Remove Background Selected）：将背景转透明并导出 PNG
-- 图像拆分：支持把一张透明画布中的多个动作图标按连通域拆成单独 PNG
-- 输出画布尺寸：可设置目标宽高，导出结果会等比例缩放并居中补透明背景，不会拉伸变形
-- 导出：支持 CSV 检测报告与修正后的 PNG 批量导出
+## Core Workflow
 
-### 三种导出功能
+IconAudit keeps the main operations separate so users can choose the exact output they need:
 
-- `Crop Selected`：用于去除多余留白，只保留主体区域，可设置 `Crop padding`。
-- `Remove Background Selected`：用于把非透明背景图转成透明背景图，保持画布尺寸不变。
-- `Split Selected`：用于把图集按连通域拆成多个动作图标文件。
-- `Output width` / `Output height`：用于指定导出的最终画布大小，例如 256 x 256；程序会保持比例并补透明背景。
+- `Analyze`: inspect the icon and calculate bounding box, canvas center, geometry center, visual center, occupancy, score, and suggestions
+- `Crop to Subject`: crop the original image to the detected subject bounding box, with optional padding
+- `Fit to Target Canvas`: scale the full source image proportionally into a target canvas size
+- `Remove Background`: turn detected background pixels transparent without changing the canvas size
+- `Split Selected`: split a transparent sprite sheet into separate PNG files by connected components
 
-- 新增按钮 `Fit to Target Canvas`：单独将选中的原始图像等比缩放并居中填充到目标画布，适合仅需改变画布尺寸而不裁剪或去背景的场景。
+These actions are independent by design:
 
-### 界面说明
+- crop does not remove background
+- fit does not crop
+- remove background does not fit
+- analysis does not modify exported pixels
 
-- 左侧：文件列表，支持多选、全选、筛选、删除
-- 中间：原图预览与视觉标注，显示 Bounding Box、Canvas Center、Geometry Center、Visual Center
-- 右侧：分析结果、评分、等级、批量一致性和修正建议
+## Detection Model
 
-### 评分规则
+IconAudit uses one shared subject-detection path for analysis and export tools:
 
-- 透明背景：20 分
-- 几何居中：20 分
-- 视觉居中：30 分
-- 尺寸合理：30 分
-- 总分 100，等级按 A/B/C/D 输出
+- transparent PNGs use the alpha channel directly
+- opaque PNGs infer the background from border colors
+- small isolated border noise is filtered so it does not pull the detected bounding box into empty corners
 
-### 运行方式
+This shared detection model keeps analysis overlays and export behavior aligned.
 
-1. 安装 Python 3.10+。
-1. 安装依赖：
+## Analysis Metrics
+
+For each supported image, IconAudit reports:
+
+- canvas size
+- transparency ratio
+- edge transparency state
+- subject bounding box
+- geometry center offset from canvas center
+- visual center offset from canvas center
+- occupancy ratio
+- batch occupancy outliers
+- overall score and grade
+
+The preview overlays show:
+
+- bounding box
+- canvas center
+- geometry center
+- visual center
+
+## Export Behavior
+
+### Crop to Subject
+
+- Uses the detected subject bounding box
+- Applies optional crop padding
+- Crops the original source pixels
+- Keeps existing background pixels intact
+- Saves PNG output as `{name}_crop.png`
+
+### Fit to Target Canvas
+
+- Uses the full source image
+- Preserves aspect ratio
+- Centers the result on a transparent target canvas
+- Saves PNG output as `{name}_fit.png`
+
+### Remove Background
+
+- Detects foreground pixels
+- Makes detected background pixels transparent
+- Keeps the original canvas size
+- Saves PNG output as `{name}_bg_removed.png`
+
+### Split Selected
+
+- Works on transparent or already-separated foreground regions
+- Bridges small internal gaps before connected-component splitting
+- Supports optional per-part fit to a target canvas in the batch export helper
+
+## Interface Overview
+
+- Left panel: file list, multi-select, filter, select all, remove
+- Center panel: preview with analysis overlays
+- Right panel: export settings, analysis details, action buttons
+- Top toolbar: add files, add folder, analyze selected, analyze all, export CSV
+
+## Supported Formats
+
+- `.png`
+- `.svg`
+
+SVG files are rendered to RGBA before analysis and export.
+
+## Local Development
+
+### Requirements
+
+- Python 3.10 or newer
+
+Install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-1. 启动应用：
+Run the desktop app:
 
 ```bash
 python run.py
 ```
 
-### 打包成可点击 EXE
+## Tests
 
-运行下面脚本会生成 `dist/IconAudit.exe`：
+Run the regression suite:
+
+```bash
+python -m unittest discover -s tests
+```
+
+The test suite covers:
+
+- transparency and centering checks
+- background inference for opaque icons
+- crop behavior on transparent and opaque assets
+- fit behavior on full-source canvases
+- background removal
+- split exports and bridge behavior
+
+## Packaging
+
+Build the Windows executable:
 
 ```bash
 python tools/build_exe.py
 ```
 
-也可以直接双击 `build_exe.bat`。
+This creates:
 
-### 示例图标与回归测试
-
-- 示例资产在 `sample_assets/`
-- 批量回归测试在 `tests/test_regression.py`
-- 图像拆分示例可直接对一张透明 sprite sheet 使用 `Split Selected`
-- 背景非透明的素材建议先执行 `Remove Background Selected`，再执行 `Crop Selected` 或 `Split Selected`
-
----
-
-## English
-
-IconAudit is a local Windows desktop tool for auditing PNG / SVG icon assets against a unified design spec.
-
-### Features
-
-- Transparency checks
-- Bounding box extraction
-- Geometry centering checks
-- Visual center-of-mass checks
-- Size / occupancy checks
-- Batch folder analysis with outlier detection
-- Independent Crop / Remove Background / Split exports
-- CSV report export
-- Non-destructive PNG export on a transparent canvas
-
-### Tech Stack
-
-- Python
-- PySide6
-- Pillow
-- NumPy
-- OpenCV
-- Matplotlib
-
-### Usage
-
-```bash
-pip install -r requirements.txt
-python run.py
+```text
+dist/IconAudit.exe
 ```
 
-### Packaging
+## Project Structure
 
-```bash
-python tools/build_exe.py
-```
+- [iconaudit/app.py](/D:/IconAudit/iconaudit/app.py): main desktop UI
+- [iconaudit/analysis.py](/D:/IconAudit/iconaudit/analysis.py): analysis and export logic
+- [tests/test_regression.py](/D:/IconAudit/tests/test_regression.py): regression tests
+- [sample_assets/README.md](/D:/IconAudit/sample_assets/README.md): sample asset notes
 
-This creates a Windows executable in `dist/IconAudit.exe`.
+## Design Intent
+
+The product is intentionally conservative about automatic edits.
+
+Instead of bundling multiple image operations into one button, IconAudit keeps each tool narrow and predictable so users can decide whether they want:
+
+- only a tighter crop
+- only a transparent background
+- only a target canvas fit
+- only analysis and scoring

@@ -161,11 +161,142 @@ class IconAuditRegressionTests(unittest.TestCase):
             ImageDraw.Draw(image).rectangle((24, 36, 100, 112), fill=(17, 24, 39, 255))
             image.save(source)
 
-            cropped = crop_subject_image(source, padding=0, target_canvas_size=(256, 256))
-            self.assertEqual(cropped.size, (256, 256))
+            removed = remove_background_image(source)
+            self.assertEqual(removed.size, (128, 128))
 
-            removed = remove_background_image(source, target_canvas_size=(300, 180))
-            self.assertEqual(removed.size, (300, 180))
+    def test_crop_uses_exact_subject_bbox_for_transparent_subject(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'opaque_bg.png'
+            image = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
+            ImageDraw.Draw(image).rectangle((32, 40, 96, 88), fill=(200, 210, 220, 255))
+            image.save(source)
+
+            cropped = crop_subject_image(source, padding=0)
+            cropped_array = np.array(cropped)
+            cropped_mask = cropped_array[:, :, 3] > 0
+            self.assertEqual(cropped.size, (65, 49))
+            self.assertEqual(int(cropped_mask.sum()), 65 * 49)
+
+    def test_crop_preserves_original_background_pixels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'checker_crop.png'
+            image = Image.new('RGB', (128, 128), (248, 248, 248))
+            for y in range(128):
+                for x in range(128):
+                    shade = 248 if ((x // 16) + (y // 16)) % 2 == 0 else 240
+                    image.putpixel((x, y), (shade, shade, shade))
+
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((28, 24, 100, 96), fill=(74, 160, 74), outline=(17, 24, 39), width=4)
+            image.save(source)
+
+            cropped = crop_subject_image(source, padding=0)
+            cropped_array = np.array(cropped)
+
+            self.assertEqual(cropped.size, (73, 73))
+            self.assertEqual(tuple(cropped_array[0, 0]), (17, 24, 39, 255))
+            self.assertEqual(tuple(cropped_array[10, 10]), (74, 160, 74, 255))
+
+    def test_crop_ignores_tiny_border_noise_on_checkerboard_background(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'checkerboard_with_noise.png'
+            image = Image.new('RGB', (256, 256), (255, 255, 255))
+            for y in range(256):
+                for x in range(256):
+                    shade = 248 if ((x // 16) + (y // 16)) % 2 == 0 else 240
+                    image.putpixel((x, y), (shade, shade, shade))
+
+            draw = ImageDraw.Draw(image)
+            draw.line((0, 0, 0, 12), fill=(60, 80, 60), width=1)
+            draw.rectangle((70, 80, 210, 190), fill=(74, 160, 74), outline=(17, 24, 39), width=4)
+            image.save(source)
+
+            cropped = crop_subject_image(source, padding=0)
+            cropped_array = np.array(cropped)
+
+            self.assertEqual(cropped.size, (141, 111))
+            self.assertTrue(np.all(cropped_array[:, :, 3] == 255))
+
+    def test_remove_background_keeps_outlined_subject(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'outlined.png'
+            image = Image.new('RGBA', (128, 128), (0, 0, 0, 255))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((28, 28, 100, 100), fill=(0, 0, 0, 255))
+            draw.rectangle((30, 30, 98, 98), fill=(74, 160, 74, 255))
+            image.save(source)
+
+            removed = remove_background_image(source)
+            removed_array = np.array(removed)
+            self.assertEqual(int(removed_array[0, 0, 3]), 0)
+            self.assertGreater(int((removed_array[:, :, 3] > 0).sum()), 1000)
+
+    def test_fit_keeps_full_source_canvas_content(self) -> None:
+        source = Image.new('RGBA', (120, 170), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((0, 20, 40, 80), fill=(17, 24, 39, 255))
+        draw.rectangle((90, 90, 119, 169), fill=(74, 160, 74, 255))
+
+        fitted = fit_image_to_canvas(source, 320, 256)
+        fitted_array = np.array(fitted)
+        alpha = fitted_array[:, :, 3]
+        ys, xs = np.nonzero(alpha)
+
+        self.assertEqual(fitted.size, (320, 256))
+        self.assertEqual(int(xs.min()), 69)
+        self.assertEqual(int(xs.max()), 249)
+        self.assertEqual(int(ys.min()), 29)
+        self.assertEqual(int(ys.max()), 255)
+
+    def test_crop_then_remove_background_still_works_on_opaque_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'outlined_source.png'
+            image = Image.new('RGBA', (128, 128), (0, 0, 0, 255))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((24, 24, 104, 104), fill=(0, 0, 0, 255))
+            draw.rectangle((28, 28, 100, 100), fill=(74, 160, 74, 255))
+            image.save(source)
+
+            removed = remove_background_image(source)
+            removed_path = tmp / 'removed.png'
+            removed.save(removed_path)
+
+            cropped = crop_subject_image(removed_path)
+            cropped_array = np.array(cropped)
+            self.assertLess(cropped.size[0], 128)
+            self.assertLess(cropped.size[1], 128)
+            self.assertGreater(int((cropped_array[:, :, 3] > 0).sum()), 1000)
+
+    def test_crop_keeps_asymmetric_subject_balanced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'asymmetric.png'
+            image = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((20, 28, 84, 100), fill=(17, 24, 39, 255))
+            draw.rectangle((78, 48, 118, 86), fill=(17, 24, 39, 255))
+            image.save(source)
+
+            source_array = np.array(Image.open(source).convert('RGBA'))
+            source_mask = source_array[:, :, 3] > 0
+            source_ys, source_xs = np.nonzero(source_mask)
+            source_bbox_width = int(source_xs.max() - source_xs.min() + 1)
+            source_bbox_height = int(source_ys.max() - source_ys.min() + 1)
+
+            cropped = crop_subject_image(source, padding=0)
+            cropped_array = np.array(cropped)
+            cropped_mask = cropped_array[:, :, 3] > 0
+
+            self.assertEqual(cropped.size[0], source_bbox_width)
+            self.assertEqual(cropped.size[1], source_bbox_height)
+            self.assertLess(cropped.size[0], 128)
+            self.assertLess(cropped.size[1], 128)
+            self.assertGreater(int(cropped_mask.sum()), 0)
 
     def test_split_sheet_export(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
