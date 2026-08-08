@@ -5,7 +5,7 @@ from collections import deque
 from enum import Enum
 from io import BytesIO
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Literal, Sequence
 
 import numpy as np
 from PIL import Image
@@ -304,7 +304,17 @@ def analyze_batch(paths: Sequence[Path]) -> tuple[list[AnalysisResult], BatchSum
     return results, BatchSummary(mean_occupancy=mean, std_occupancy=std, outlier_paths=outlier_paths)
 
 
-def auto_fix_image(path: Path, target_occupancy: float = TARGET_OCCUPANCY) -> Image.Image:
+def auto_fix_image(
+    path: Path,
+    target_occupancy: float = TARGET_OCCUPANCY,
+    *,
+    center_mode: Literal['geometry', 'visual'] = 'geometry',
+    target_canvas_size: tuple[int, int] | None = None,
+) -> Image.Image:
+    """Remove background, crop to the subject bbox, scale, and place on a canvas."""
+    if center_mode not in ('geometry', 'visual'):
+        raise ValueError("center_mode must be 'geometry' or 'visual'")
+
     if target_occupancy > 1.0:
         target_occupancy = target_occupancy / 100.0
     target_occupancy = min(max(target_occupancy, 0.01), 1.0)
@@ -329,15 +339,14 @@ def auto_fix_image(path: Path, target_occupancy: float = TARGET_OCCUPANCY) -> Im
     bottom = int(ys.max())
 
     crop = rgba.crop((left, top, right + 1, bottom + 1))
-    crop_array = np.asarray(crop)
-    crop_alpha = crop_array[:, :, 3]
-    crop_mask = crop_alpha > 0
-    crop_ys, crop_xs = np.nonzero(crop_mask)
-    crop_weights = crop_alpha[crop_mask].astype(np.float64)
-    crop_cx = float(np.average(crop_xs.astype(np.float64), weights=crop_weights))
-    crop_cy = float(np.average(crop_ys.astype(np.float64), weights=crop_weights))
 
-    canvas_width, canvas_height = rgba.size
+    if target_canvas_size is None:
+        canvas_width, canvas_height = rgba.size
+    else:
+        canvas_width, canvas_height = target_canvas_size
+        if canvas_width <= 0 or canvas_height <= 0:
+            raise ValueError('target_canvas_size dimensions must be positive')
+
     subject_max_dimension = max(crop.width, crop.height)
     if subject_max_dimension <= 0:
         raise RuntimeError('Invalid subject dimensions')
@@ -348,18 +357,22 @@ def auto_fix_image(path: Path, target_occupancy: float = TARGET_OCCUPANCY) -> Im
     scaled_height = max(1, int(round(crop.height * scale_factor)))
     resized = crop.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
 
-    resized_array = np.asarray(resized)
-    resized_alpha = resized_array[:, :, 3]
-    resized_mask = resized_alpha > 0
-    resized_ys, resized_xs = np.nonzero(resized_mask)
-    resized_weights = resized_alpha[resized_mask].astype(np.float64)
-    resized_cx = float(np.average(resized_xs.astype(np.float64), weights=resized_weights))
-    resized_cy = float(np.average(resized_ys.astype(np.float64), weights=resized_weights))
+    if center_mode == 'visual':
+        resized_array = np.asarray(resized)
+        resized_alpha = resized_array[:, :, 3]
+        resized_mask = resized_alpha > 0
+        resized_ys, resized_xs = np.nonzero(resized_mask)
+        resized_weights = resized_alpha[resized_mask].astype(np.float64)
+        resized_cx = float(np.average(resized_xs.astype(np.float64), weights=resized_weights))
+        resized_cy = float(np.average(resized_ys.astype(np.float64), weights=resized_weights))
 
-    canvas_cx = (canvas_width - 1) / 2.0
-    canvas_cy = (canvas_height - 1) / 2.0
-    paste_left = int(round(canvas_cx - resized_cx))
-    paste_top = int(round(canvas_cy - resized_cy))
+        canvas_cx = (canvas_width - 1) / 2.0
+        canvas_cy = (canvas_height - 1) / 2.0
+        paste_left = int(round(canvas_cx - resized_cx))
+        paste_top = int(round(canvas_cy - resized_cy))
+    else:
+        paste_left = int(round((canvas_width - scaled_width) / 2.0))
+        paste_top = int(round((canvas_height - scaled_height) / 2.0))
 
     canvas = Image.new('RGBA', (canvas_width, canvas_height), (0, 0, 0, 0))
     canvas.paste(resized, (paste_left, paste_top), resized)
@@ -370,6 +383,9 @@ def auto_fix_batch(
     paths: Iterable[Path],
     output_folder: Path,
     target_occupancy: float = TARGET_OCCUPANCY,
+    *,
+    center_mode: Literal['geometry', 'visual'] = 'geometry',
+    target_canvas_size: tuple[int, int] | None = None,
 ) -> list[Path]:
     if target_occupancy > 1.0:
         target_occupancy = target_occupancy / 100.0
@@ -378,7 +394,12 @@ def auto_fix_batch(
     output_folder.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
     for path in paths:
-        fixed = auto_fix_image(path, target_occupancy=target_occupancy)
+        fixed = auto_fix_image(
+            path,
+            target_occupancy=target_occupancy,
+            center_mode=center_mode,
+            target_canvas_size=target_canvas_size,
+        )
         output_path = output_folder / f'{path.stem}.png'
         if output_path.resolve() == path.resolve():
             output_path = output_folder / f'{path.stem}_fixed.png'
@@ -596,8 +617,8 @@ def _evaluate_occupancy_status(occupancy: float | None) -> Status:
 def _calculate_score(transparency: Status, geometry: Status, visual: Status, occupancy: Status) -> int:
     score = 0
     score += 20 if transparency == Status.PASS else 0
-    score += 20 if geometry == Status.PASS else 10 if geometry == Status.WARNING else 0
-    score += 30 if visual == Status.PASS else 15 if visual == Status.WARNING else 0
+    score += 30 if geometry == Status.PASS else 15 if geometry == Status.WARNING else 0
+    score += 20 if visual == Status.PASS else 10 if visual == Status.WARNING else 0
     score += 30 if occupancy == Status.PASS else 15 if occupancy == Status.WARNING else 0
     return min(score, 100)
 
@@ -647,6 +668,11 @@ def _build_suggestions(
     occupancy: float | None,
 ) -> list[str]:
     suggestions: list[str] = []
+    canvas_dimension = float(max(canvas_width, canvas_height))
+    if _evaluate_center_status(geometry_dx, geometry_dy, canvas_dimension) != Status.PASS:
+        suggestions.append(
+            f'Effective bbox is not centered: dx {geometry_dx:+.0f}px, dy {geometry_dy:+.0f}px'
+        )
     if visual_dx < 0:
         suggestions.append(f'视觉重心左偏 {abs(round(visual_dx))}px，建议向右移动 {abs(round(visual_dx))}px')
     elif visual_dx > 0:

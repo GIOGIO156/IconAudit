@@ -25,6 +25,23 @@ class IconAuditRegressionTests(unittest.TestCase):
         draw_fn(image)
         image.save(path)
 
+    def _make_top_heavy_png(self, path: Path) -> None:
+        image = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((24, 24, 103, 81), fill=(17, 24, 39, 255))
+        draw.rectangle((24, 103, 103, 103), fill=(17, 24, 39, 255))
+        image.save(path)
+
+    def _alpha_margins(self, image: Image.Image) -> tuple[int, int, int, int]:
+        alpha = np.array(image.convert('RGBA'))[:, :, 3]
+        ys, xs = np.nonzero(alpha > 0)
+        return (
+            int(xs.min()),
+            int(image.width - 1 - xs.max()),
+            int(ys.min()),
+            int(image.height - 1 - ys.max()),
+        )
+
     def test_transparency_and_centering(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / 'centered.png'
@@ -138,6 +155,60 @@ class IconAuditRegressionTests(unittest.TestCase):
             self.assertEqual(fixed.size, (256, 256))
             self.assertEqual(int(fixed_array[0, 0, 3]), 0)
             self.assertGreater(int((fixed_array[:, :, 3] > 0).sum()), 2000)
+
+    def test_auto_fix_geometry_mode_centers_effective_bbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'top_heavy.png'
+            self._make_top_heavy_png(source)
+
+            fixed = auto_fix_image(
+                source,
+                target_occupancy=0.775,
+                target_canvas_size=(256, 256),
+            )
+            left, right, top, bottom = self._alpha_margins(fixed)
+
+            self.assertEqual(fixed.size, (256, 256))
+            self.assertLessEqual(abs(left - right), 1)
+            self.assertLessEqual(abs(top - bottom), 1)
+
+    def test_auto_fix_visual_mode_centers_alpha_weighted_center(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'top_heavy.png'
+            fixed_path = tmp / 'fixed_visual.png'
+            self._make_top_heavy_png(source)
+
+            fixed = auto_fix_image(
+                source,
+                target_occupancy=0.775,
+                center_mode='visual',
+                target_canvas_size=(256, 256),
+            )
+            fixed.save(fixed_path)
+            result = analyze_image(fixed_path)
+
+            self.assertLessEqual(abs(result.visual_dx), 1.0)
+            self.assertLessEqual(abs(result.visual_dy), 1.0)
+
+    def test_geometry_warning_prevents_a_grade_when_visual_center_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            source = tmp / 'geometry_warning_visual_pass.png'
+            image = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((40, 100, 215, 155), fill=(17, 24, 39, 255))
+            draw.rectangle((40, 10, 215, 10), fill=(17, 24, 39, 20))
+            draw.rectangle((40, 215, 215, 215), fill=(17, 24, 39, 20))
+            image.save(source)
+
+            result = analyze_image(source)
+
+            self.assertEqual(result.geometry_status.value, 'WARNING')
+            self.assertEqual(result.visual_status.value, 'PASS')
+            self.assertNotEqual(result.grade, 'A')
+            self.assertTrue(any('Effective bbox is not centered' in item for item in result.suggestions))
 
     def test_fit_image_to_canvas_preserves_aspect_ratio(self) -> None:
         source = Image.new('RGBA', (120, 170), (17, 24, 39, 255))
